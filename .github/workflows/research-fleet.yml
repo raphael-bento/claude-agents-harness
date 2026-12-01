@@ -1,0 +1,374 @@
+# Research fleet: autonomous Claude agents run anomaly-detection experiments on SHAD.
+#
+# Trigger: add the label `experiment` to an issue (only the repo owner can launch it), or run
+# the workflow by hand (Actions -> Research fleet -> Run workflow).
+#
+#   data ─┐
+#         ├─► experiment × N (parallel, max 2) ─► verify (no LLM) + audit ─► report (PR)
+#   plan ─┘
+#
+# Guardrails:
+#  - the planner output is validated by code before it becomes the job matrix;
+#  - experimenters never receive the holdout split (separate artifact) and can only run
+#    `python -m fleet run|check` (no pip, no curl, no git, no web);
+#  - only `research/detectors/<id>.py`, `research/notes/<id>.md` and the claim are collected;
+#  - a deterministic verifier re-runs every detector from a clean job on the holdout split,
+#    with 3 seeds, and rejects static-audit failures, crashes and non-reproducible claims;
+#  - a read-only auditor agent reviews the code; a human merges the PR.
+#
+# Quota (Claude Pro): sonnet everywhere, bounded --max-turns, at most 2 experimenters at once.
+name: Research fleet
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: "What should the fleet investigate?"
+        required: true
+        default: "Improve the detection of disk failures, the weakest family on the leaderboard."
+
+concurrency:
+  group: research-fleet
+  cancel-in-progress: false
+
+env:
+  SHAD_REPO: https://github.com/scality/shad
+  SHAD_REF: b5fbc6085ec6c09919803b41e38b9fa5f9f22364
+  TSB_AD: "TSB-AD==1.5"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # ------------------------------------------------------------------ data (no LLM)
+  data:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'experiment' && github.event.sender.login == github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: data
+          key: shad-npz-${{ env.SHAD_REF }}-${{ hashFiles('research/split.json', 'src/fleet/data.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Download SHAD and build the splits
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q shad
+          git -C shad remote add origin "$SHAD_REPO"
+          git -C shad fetch -q --depth 1 --filter=blob:none origin "$SHAD_REF"
+          git -C shad sparse-checkout set Dataset Annotations
+          git -C shad checkout -q FETCH_HEAD
+          pip install -e ".[fleet]"
+          python -m fleet prepare --shad-root shad --out data
+      - name: Public data (train + dev) for the experimenters
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-data-public
+          path: |
+            data/train.npz
+            data/dev.npz
+          retention-days: 1
+      - name: Holdout data, for the verifier only
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-data-holdout
+          path: data/holdout.npz
+          retention-days: 1
+
+  # ------------------------------------------------------------------ plan (LLM)
+  plan:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'experiment' && github.event.sender.login == github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      id-token: write
+    outputs:
+      matrix: ${{ steps.validate.outputs.matrix }}
+      ids: ${{ steps.validate.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write the request to a file
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+          REQUEST: ${{ github.event.inputs.request }}
+        run: |
+          {
+            echo "# ${TITLE:-Manual run}"
+            echo
+            echo "${BODY:-$REQUEST}"
+          } > fleet_request.md
+      - name: Planner agent
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Read .github/fleet-prompts/planner.md and follow it exactly.
+            The human request is in fleet_request.md. Write fleet_plan.json and nothing else.
+          claude_args: |
+            --model sonnet
+            --max-turns 10
+            --allowedTools "Read,Glob,Grep,Write"
+            --disallowedTools "Bash,Edit,WebFetch,WebSearch"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -e ".[fleet]"
+      - name: Validate the plan (code, not LLM)
+        id: validate
+        run: python -m fleet plan-validate fleet_plan.json --github-output
+      - name: Post the plan on the issue
+        if: github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'EOF' > comment.md
+          import json, os
+          plan = json.load(open("fleet_plan.json"))["experiments"]
+          print(f"🛰️ **Research fleet started** ([run]({os.environ['RUN_URL']})): {len(plan)} experiment(s) in parallel.\n")
+          for e in plan:
+              print(f"- **`{e['id']}`**: {e['hypothesis']}")
+          print("\nEach one will be re-run on the hidden holdout split by an independent verifier.")
+          EOF
+          gh issue comment "$ISSUE" --body-file comment.md
+      - name: Report a planning failure
+        if: failure() && github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue comment "$ISSUE" --body "❌ The planner did not produce a valid plan, see the run logs."
+
+  # ------------------------------------------------------------------ experiments (LLM, parallel)
+  experiment:
+    needs: [data, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      EXP_ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          pip install -e ".[fleet]"
+          pip install --no-deps "$TSB_AD"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fleet-data-public
+          path: data
+      - name: "Guardrail: the holdout split is not here"
+        run: test ! -e data/holdout.npz
+      - name: Experimenter agent
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            You are experimenter `${{ matrix.id }}` of the research fleet.
+            Read .github/fleet-prompts/experimenter.md and follow it exactly.
+
+            Experiment id: ${{ matrix.id }}
+            Hypothesis: ${{ matrix.hypothesis }}
+            Approach: ${{ matrix.approach }}
+          claude_args: |
+            --model sonnet
+            --max-turns 30
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash(python -m fleet run:*),Bash(python -m fleet check:*)"
+            --disallowedTools "WebFetch,WebSearch"
+      - name: Collect only the allowed outputs
+        if: always()
+        run: |
+          mkdir -p out
+          cp "research/detectors/$EXP_ID.py" out/ || echo "no detector written"
+          cp "research/notes/$EXP_ID.md" out/ || echo "no notes written"
+          cp "fleet_out/claims/$EXP_ID.dev.json" out/ || echo "no claim"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fleet-exp-${{ matrix.id }}
+          path: out
+          retention-days: 7
+
+  # ------------------------------------------------------------------ verify (no LLM) + audit (LLM)
+  verify:
+    needs: [data, plan, experiment]
+    if: always() && needs.data.result == 'success' && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IDS: ${{ needs.plan.outputs.ids }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          pip install -e ".[fleet]"
+          pip install --no-deps "$TSB_AD"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fleet-data-*
+          path: data
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fleet-exp-*
+          path: exps
+      - name: Stage the agents' outputs
+        run: |
+          mkdir -p fleet_out/claims
+          for id in $IDS; do
+            d="exps/fleet-exp-$id"
+            cp "$d/$id.py" research/detectors/ 2>/dev/null || true
+            cp "$d/$id.md" research/notes/ 2>/dev/null || true
+            cp "$d/$id.dev.json" fleet_out/claims/ 2>/dev/null || true
+          done
+      - name: Independent verification on the holdout split
+        run: |
+          python -m fleet verify $IDS --claims fleet_out/claims --out fleet_out/verify \
+            --origin "fleet run #${{ github.run_number }}" --run-url "$RUN_URL"
+          cat fleet_out/verify/report.md
+      - name: Auditor agent (read-only code review)
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Read .github/fleet-prompts/auditor.md and follow it exactly.
+            Detectors to audit: ${{ needs.plan.outputs.ids }}
+          claude_args: |
+            --model sonnet
+            --max-turns 12
+            --allowedTools "Read,Glob,Grep,Write"
+            --disallowedTools "Bash,Edit,WebFetch,WebSearch"
+      - name: Bundle for the report
+        run: |
+          mkdir -p bundle/detectors bundle/notes
+          cp -r fleet_out/verify bundle/
+          for id in $IDS; do
+            cp "research/detectors/$id.py" bundle/detectors/ 2>/dev/null || true
+            cp "research/notes/$id.md" bundle/notes/ 2>/dev/null || true
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleet-verify
+          path: bundle
+          retention-days: 30
+
+  # ------------------------------------------------------------------ report (no LLM)
+  report:
+    needs: [plan, verify]
+    if: always() && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      IDS: ${{ needs.plan.outputs.ids }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      ISSUE: ${{ github.event.issue.number }}
+      TITLE: ${{ github.event.issue.title || github.event.inputs.request }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: |
+          pip install -e ".[dev,fleet]"
+          pip install --no-deps "$TSB_AD"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fleet-verify
+          path: bundle
+      - name: Commit the run on a new branch
+        id: commit
+        run: |
+          BRANCH="fleet/run-${{ github.run_number }}"
+          git switch -c "$BRANCH"
+          mkdir -p research/runs
+          for id in $IDS; do
+            cp "bundle/notes/$id.md" research/notes/ 2>/dev/null || true
+            if [ -f "bundle/verify/results/$id.json" ]; then
+              cp "bundle/detectors/$id.py" research/detectors/
+              cp "bundle/verify/results/$id.json" research/results/
+            fi
+          done
+          python -m fleet leaderboard
+          ruff format research/ || true
+          ruff check --fix research/ || true
+          {
+            echo "# Fleet run #${{ github.run_number }}: $TITLE"
+            echo
+            echo "[GitHub Actions run]($RUN_URL)"
+            echo
+            echo "## Verification (holdout split, 3 seeds, no LLM)"
+            echo
+            cat bundle/verify/report.md
+            echo
+            cat bundle/verify/audit.md 2>/dev/null || echo "_No audit produced._"
+          } > "research/runs/run-${{ github.run_number }}.md"
+          pytest -q
+          git config user.name "research-fleet[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research
+          git commit -m "feat(fleet): run #${{ github.run_number }} - $IDS"
+          git push origin "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+      - name: Open the pull request
+        run: |
+          {
+            cat "research/runs/run-${{ github.run_number }}.md"
+            echo
+            echo "---"
+            echo "Opened by the research fleet. **A human reviews and merges**: the leaderboard only"
+            echo "changes on merge. Rejected detectors are not committed; their notes are kept."
+            if [ -n "$ISSUE" ]; then echo; echo "Closes #$ISSUE"; fi
+          } > pr_body.md
+          URL=$(gh pr create --base main --head "${{ steps.commit.outputs.branch }}" \
+            --title "Research fleet run #${{ github.run_number }}: $TITLE" --body-file pr_body.md)
+          echo "PR_URL=$URL" >> "$GITHUB_ENV"
+      - name: Answer on the issue
+        if: github.event_name == 'issues'
+        run: |
+          {
+            echo "🏁 **Research fleet finished**: $PR_URL"
+            echo
+            cat bundle/verify/report.md
+          } > done.md
+          gh issue comment "$ISSUE" --body-file done.md

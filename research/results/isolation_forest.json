@@ -1,0 +1,49 @@
+{
+  "detector": "isolation_forest",
+  "verdict": "accepted",
+  "reasons": [],
+  "warnings": [],
+  "code_sha256": "2cc363a6f7b4144923c330343dad5b8e5d898322180f203d48ebda206447a05f",
+  "runtime_s": 8.59,
+  "claimed_dev_vus_pr": 0.34558016984833767,
+  "results": {
+    "dev": {
+      "vus_pr": 0.34558016984833767,
+      "auc_pr": 0.311351086893993,
+      "ndcg": NaN,
+      "hit1": NaN,
+      "n_series": 39
+    },
+    "holdout": {
+      "vus_pr": {
+        "mean": 0.333559585133741,
+        "std": 0.00928599897978862
+      },
+      "auc_pr": {
+        "mean": 0.3002730545721759,
+        "std": 0.005117556114403314
+      },
+      "ndcg": {
+        "mean": NaN,
+        "std": NaN
+      },
+      "hit1": {
+        "mean": NaN,
+        "std": NaN
+      }
+    },
+    "holdout_per_family": {
+      "Disk": {
+        "vus_pr": 0.4891710032790019
+      },
+      "Server": {
+        "vus_pr": 0.3535980591113838
+      },
+      "SNode": {
+        "vus_pr": 0.11872729242238622
+      }
+    }
+  },
+  "origin": "baseline",
+  "run_url": null
+}

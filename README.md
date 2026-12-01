@@ -15,6 +15,70 @@ Toi ──► agents-up.sh ──► worktree A (agent/feature-a) ─┐
                                                      @claude pour corriger ◄──┘
 ```
 
+## 🛰️ Flotte de recherche autonome (SHAD)
+
+Une flotte d'agents Claude qui mène **seule** des expériences de détection d'anomalies sur
+[SHAD](https://github.com/scality/shad) (télémétrie réelle de clusters Scality RING,
+171 dimensions, pannes disque / serveur / nœud de stockage), puis fait **vérifier** ses
+résultats par un contrôle indépendant avant de proposer une PR. Aucune conversation à ouvrir :
+tu poses un label sur une issue, et tout tourne dans GitHub Actions sur ton abonnement Pro.
+
+```mermaid
+flowchart LR
+    I["Issue + label experiment"] --> P["Planificateur<br/>(Claude)"]
+    I --> D["Données SHAD<br/>train / dev / holdout"]
+    P -->|plan validé par du code| E1["Expérimentateur 1<br/>(Claude)"]
+    P --> E2["Expérimentateur 2<br/>(Claude)"]
+    P --> E3["Expérimentateur 3<br/>(Claude)"]
+    D -->|train + dev seulement| E1 & E2 & E3
+    E1 & E2 & E3 --> V["Vérificateur<br/>(code, pas de LLM)<br/>holdout × 3 graines"]
+    D -->|holdout| V
+    V --> A["Auditeur<br/>(Claude, lecture seule)"]
+    A --> R["PR : résultats + leaderboard"]
+    R --> H["Toi : tu merges ou pas"]
+```
+
+**Lancer une campagne**
+```bash
+gh label create experiment --color 0e8a16 --description "Lance la flotte de recherche"
+gh issue create --title "Mieux détecter les pannes disque" \
+  --body "Le leaderboard montre que ... Essaie des approches qui exploitent les corrélations entre métriques d'un même serveur." \
+  --label experiment
+```
+Ou à la main : *Actions → Research fleet → Run workflow*. Le planificateur commente l'issue avec
+son plan, les expérimentateurs travaillent en parallèle, et la flotte répond sur l'issue avec le
+lien de la PR et le tableau des verdicts.
+
+**Les garde-fous** (ce qui fait la différence entre « des agents » et « des résultats fiables ») :
+
+| Risque | Garde-fou |
+|---|---|
+| Plan farfelu ou dangereux | `fleet plan-validate` : 1 à 3 expériences, ids contrôlés, avant de lancer quoi que ce soit |
+| Sur-optimisation sur le test | Les expérimentateurs ne reçoivent **jamais** le split holdout (artefact séparé, vérifié par un `test ! -e`) |
+| Code qui triche (lit des fichiers, réseau, commandes) | Audit statique AST : liste blanche d'imports, `open`/`eval`/`np.load` interdits ; outils de l'agent limités à `python -m fleet run` et `check` |
+| Résultat annoncé faux ou non reproductible | Le vérificateur relance le code (même hash SHA-256) et doit retrouver le score dev au millième |
+| Chance ou instabilité | Score holdout moyenné sur 3 graines, alerte si écart-type > 0,05 |
+| Score trop beau | Alerte si chute dev → holdout > 0,15 ou si VUS-PR > 0,98 (fuite probable) |
+| Ce qu'un contrôle automatique ne voit pas | Agent auditeur en lecture seule, qui n'a pas écrit le code |
+| Décision finale | Une PR : le leaderboard ne change qu'au merge, par un humain |
+
+**Résultats actuels** : [research/LEADERBOARD.md](research/LEADERBOARD.md). Chaque run laisse
+un journal dans `research/runs/`, les notes de chaque agent (échecs compris) dans
+`research/notes/`, et des résultats signés par le hash du code dans `research/results/`.
+
+**Localement**
+```bash
+pip install -e ".[dev,fleet]" && pip install --no-deps "TSB-AD==1.5"
+git clone --depth 1 https://github.com/scality/shad ../shad
+python -m fleet prepare --shad-root ../shad          # data/{train,dev,holdout}.npz
+python -m fleet run kmeans_ad                         # ce que fait un expérimentateur
+python -m fleet verify kmeans_ad --claims fleet_out/claims   # ce que fait le vérificateur
+```
+
+**Quota Pro** : Sonnet partout, `--max-turns` borné (10 / 30 / 12), 2 expérimentateurs en
+parallèle maximum. Une campagne de 3 expériences consomme une bonne part d'une fenêtre de 5 h :
+lance-la quand tu ne t'en sers pas.
+
 ## Contenu
 
 | Élément | Rôle |
@@ -32,6 +96,10 @@ Toi ──► agents-up.sh ──► worktree A (agent/feature-a) ─┐
 | `.github/workflows/ci.yml` | CI classique (gratuite) : ruff + pytest |
 | `scripts/agents-up.sh` | Lance N agents en parallèle (1 worktree + 1 branche + 1 fenêtre tmux chacun) |
 | `scripts/install-harness.sh` | Copie le harness dans un autre de tes repos |
+| `.github/workflows/research-fleet.yml` | Flotte de recherche : planificateur → expérimentateurs en parallèle → vérificateur → auditeur → PR |
+| `.github/fleet-prompts/` | Consignes des agents de la flotte (planificateur, expérimentateur, auditeur) |
+| `src/fleet/` | Partie déterministe de la flotte : données SHAD, métriques, audit statique, vérificateur, leaderboard |
+| `research/` | Détecteurs, résultats vérifiés, notes des agents, journal des runs, leaderboard |
 
 ## Installation (une fois)
 

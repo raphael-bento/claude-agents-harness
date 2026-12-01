@@ -16,3 +16,8 @@ data/
 
 # Notebooks
 .ipynb_checkpoints/
+
+# Research fleet (outputs des runs locaux)
+fleet_out/
+fleet_plan.json
+fleet_request.md

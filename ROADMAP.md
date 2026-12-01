@@ -61,6 +61,15 @@ Pour créer les issues d'un coup : `python scripts/roadmap-to-issues.py --apply`
 
 **Terminé quand :** les repos sont épinglés, le README se comprend en 30 secondes, le post est publié.
 
+## Phase 5 — Flotte de recherche autonome (SHAD)
+- [ ] **[human]** Créer le label et lancer une première campagne — `gh label create experiment`, puis une issue avec ce label
+- [ ] **[human]** Lire la PR de la flotte et le rapport de l'auditeur — merger seulement si les verdicts sont crédibles
+- [ ] **[human]** Lancer 3 à 5 campagnes ciblées — une par faiblesse du leaderboard (pannes serveur, SNode, attribution NDCG)
+- [ ] **[builder]** Ajouter un garde-fou de fuite dynamique — le vérificateur relance chaque détecteur avec les séries mélangées et vérifie que le score ne dépend que de la série reçue
+- [ ] **[human]** Écrire le bilan chiffré — nombre d'expériences, nombre rejetées et pourquoi, meilleur gain vérifié, quota consommé
+
+**Terminé quand :** au moins 10 expériences ont été menées par la flotte, avec des rejets documentés et un leaderboard qui a bougé.
+
 ---
 
 ## Règles du duo
