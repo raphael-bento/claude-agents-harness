@@ -1,0 +1,49 @@
+{
+  "detector": "robust_zscore",
+  "verdict": "accepted",
+  "reasons": [],
+  "warnings": [],
+  "code_sha256": "af32b61da37179a3ef597e7635042814a927493f27b879a5c996c09dde1c4818",
+  "runtime_s": 8.61,
+  "claimed_dev_vus_pr": 0.32896651404613514,
+  "results": {
+    "dev": {
+      "vus_pr": 0.32896651404613514,
+      "auc_pr": 0.30524819345508364,
+      "ndcg": 0.6388517120752897,
+      "hit1": 0.358974358974359,
+      "n_series": 39
+    },
+    "holdout": {
+      "vus_pr": {
+        "mean": 0.3353552654869705,
+        "std": 0.0
+      },
+      "auc_pr": {
+        "mean": 0.31294670818583187,
+        "std": 0.0
+      },
+      "ndcg": {
+        "mean": 0.6395567311798482,
+        "std": 0.0
+      },
+      "hit1": {
+        "mean": 0.3246753246753247,
+        "std": 0.0
+      }
+    },
+    "holdout_per_family": {
+      "Disk": {
+        "vus_pr": 0.5790981569342656
+      },
+      "Server": {
+        "vus_pr": 0.2538968629470647
+      },
+      "SNode": {
+        "vus_pr": 0.1654332746562421
+      }
+    }
+  },
+  "origin": "baseline",
+  "run_url": null
+}

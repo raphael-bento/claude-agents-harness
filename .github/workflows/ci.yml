@@ -15,7 +15,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -e ".[dev]"
+      - run: |
+          pip install -e ".[dev,fleet]"
+          pip install --no-deps "TSB-AD==1.5"
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q

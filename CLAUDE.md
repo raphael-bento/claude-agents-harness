@@ -44,3 +44,10 @@ C'est le "harness" partagé : si une règle doit s'appliquer à tous les agents,
 | `tester` | Écrit et lance les tests manquants | sonnet |
 | `data-scientist` | EDA, features, modèles, métriques | inherit |
 | `doc-writer` | README, docstrings, changelog | haiku |
+
+## Flotte de recherche (`research/`, `src/fleet/`)
+- Les détecteurs vivent dans `research/detectors/<id>.py` et respectent l'interface de
+  `src/fleet/detector.py` (audit statique : `python -m fleet check <id>`).
+- Un agent n'évalue que sur le split **dev** (`python -m fleet run <id>`). Seul le vérificateur
+  utilise le holdout. Ne jamais modifier `research/results/` ni `research/split.json` à la main.
+- Consignes détaillées des rôles : `.github/fleet-prompts/`.

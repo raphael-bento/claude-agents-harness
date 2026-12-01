@@ -1,0 +1,49 @@
+{
+  "detector": "random_scores",
+  "verdict": "accepted",
+  "reasons": [],
+  "warnings": [],
+  "code_sha256": "0f2859b44fcf5df2c4bcc91c787d9816cc65877dbfbebf63b784dad27dd209b1",
+  "runtime_s": 6.54,
+  "claimed_dev_vus_pr": 0.13943452235977785,
+  "results": {
+    "dev": {
+      "vus_pr": 0.13943452235977785,
+      "auc_pr": 0.12576245152583257,
+      "ndcg": 0.6411528783808352,
+      "hit1": 0.38461538461538464,
+      "n_series": 39
+    },
+    "holdout": {
+      "vus_pr": {
+        "mean": 0.14723259827777133,
+        "std": 0.0018837068147747702
+      },
+      "auc_pr": {
+        "mean": 0.13482931708805723,
+        "std": 0.0018200568418393728
+      },
+      "ndcg": {
+        "mean": 0.6372269804591513,
+        "std": 0.008868237967668849
+      },
+      "hit1": {
+        "mean": 0.26406926406926406,
+        "std": 0.03239530204999083
+      }
+    },
+    "holdout_per_family": {
+      "Disk": {
+        "vus_pr": 0.251240615479076
+      },
+      "Server": {
+        "vus_pr": 0.1071577958508791
+      },
+      "SNode": {
+        "vus_pr": 0.0825715718587733
+      }
+    }
+  },
+  "origin": "baseline",
+  "run_url": null
+}
